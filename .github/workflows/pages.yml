@@ -19,21 +19,55 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Validate HTML & inline JavaScript
+      - name: Validate HTML, inline JS & all 12 language packs
+        shell: bash
         run: |
-          node -e "
-            const fs = require('fs');
-            const html = fs.readFileSync('index.html', 'utf8');
-            if (!html.includes('<!DOCTYPE html>')) {
-              throw new Error('Missing DOCTYPE in index.html');
+          node <<'EOF'
+          const fs = require('fs');
+          const html = fs.readFileSync('index.html', 'utf8');
+          if (!html.includes('<!DOCTYPE html>')) {
+            throw new Error('Missing DOCTYPE in index.html');
+          }
+          const match = html.match(/<script>([\s\S]*?)<\/script>/);
+          if (!match) {
+            throw new Error('Missing inline <script> block in index.html');
+          }
+          new Function(match[1]);
+
+          // Verify all built-in language packs & placeholder parity
+          const packMatch = html.match(/const BUILTIN_LANGUAGE_PACKS = (\{[\s\S]*?\});\s*\/\* __BUILTIN_LANGUAGE_PACKS_END__ \*\//);
+          if (!packMatch) throw new Error('Could not parse BUILTIN_LANGUAGE_PACKS');
+          const packs = JSON.parse(packMatch[1]);
+          const base = packs['en-GB'];
+          if (!base) throw new Error('Missing en-GB fallback pack');
+
+          const usedKeys = new Set([...html.matchAll(/\bt\('([^']+)'/g)].map((m) => m[1]));
+          const baseKeys = Object.keys(base.strings);
+          for (const k of usedKeys) {
+            if (!(k in base.strings)) throw new Error('Missing key in en-GB: ' + k);
+          }
+          const expectedPlaceholders = new Map();
+          for (const k of baseKeys) {
+            const vars = [...new Set([...base.strings[k].matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort().join(',');
+            expectedPlaceholders.set(k, vars);
+          }
+          const packIds = Object.keys(packs);
+          if (packIds.length < 12) throw new Error('Expected at least 12 built-in packs, got ' + packIds.length);
+          for (const id of packIds) {
+            const p = packs[id];
+            if (p.schema_version !== 1) throw new Error(id + ': invalid schema_version');
+            for (const k of baseKeys) {
+              if (typeof p.strings[k] !== 'string' || !p.strings[k].trim()) {
+                throw new Error(id + ': missing/empty key ' + k);
+              }
+              const vars = [...new Set([...p.strings[k].matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort().join(',');
+              if (vars !== expectedPlaceholders.get(k)) {
+                throw new Error(id + ': placeholder mismatch on ' + k);
+              }
             }
-            const match = html.match(/<script>([\s\S]*?)<\/script>/);
-            if (!match) {
-              throw new Error('Missing inline <script> block in index.html');
-            }
-            new Function(match[1]);
-            console.log('index.html & inline JS validated successfully.');
-          "
+          }
+          console.log('Validated index.html, JS syntax, and ' + packIds.length + ' language packs x ' + baseKeys.length + ' keys.');
+          EOF
 
   deploy:
     needs: validate
